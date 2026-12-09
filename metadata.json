@@ -1,8 +1,0 @@
-{
-  "name": "Remix Remix Remix SHĀM GALLERY",
-  "description": "فروشگاه اینترنتی و مزون پوشاک لوکس شام گالری — الهام‌گرفته از ماه، خلق‌شده برای شما",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}
