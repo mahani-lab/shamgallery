@@ -1,10 +1,8 @@
+
 import { createRoot } from 'react-dom/client';
-import { AdminPortalApp } from './admin/AdminPortalApp';
-import { ErrorBoundary } from './components/ErrorBoundary';
+import App from './App';
 import './index.css';
 
-createRoot(document.getElementById('admin-root')!).render(
-  <ErrorBoundary>
-    <AdminPortalApp />
-  </ErrorBoundary>
+createRoot(document.getElementById('root')!).render(
+  <App />
 );
