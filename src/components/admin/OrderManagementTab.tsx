@@ -1,0 +1,651 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  FileText,
+  Mail,
+  MessageSquare,
+  Printer,
+  RotateCcw,
+  Search,
+  Truck,
+  XCircle,
+} from 'lucide-react';
+import { OrderRecord, OrderStatus } from '../../types/store';
+import { formatToman, ORDER_STATUS_LABELS, toPersianDigits } from '../../utils/storeLogic';
+
+interface OrderManagementTabProps {
+  orders: OrderRecord[];
+  onUpdateOrder: (updated: OrderRecord, restoreStock?: boolean) => void;
+}
+
+const ALL_STATUSES: OrderStatus[] = [
+  'pending_payment',
+  'paid',
+  'preparing',
+  'ready_to_ship',
+  'shipped',
+  'delivered',
+  'cancelled',
+  'returned',
+];
+
+export const OrderManagementTab: React.FC<OrderManagementTabProps> = ({
+  orders,
+  onUpdateOrder,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(
+    orders[0]?.id || null
+  );
+  const [printMode, setPrintMode] = useState<'invoice' | 'label' | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const filteredOrders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (statusFilter !== 'all' && o.status !== statusFilter) return false;
+      if (!q) return true;
+      const hay = [
+        o.id,
+        o.trackingCode,
+        o.postalTrackingCode || '',
+        o.buyerName || '',
+        o.buyerPhone || '',
+        o.buyerEmail || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [orders, searchQuery, statusFilter]);
+
+  const selectedOrder =
+    orders.find((o) => o.id === selectedOrderId) || filteredOrders[0] || null;
+
+  const notifySaved = (msg: string) => {
+    setFeedback(msg);
+    setTimeout(() => setFeedback(null), 4000);
+  };
+
+  const handleStatusChange = (order: OrderRecord, nextStatus: OrderStatus) => {
+    const shouldRestoreStock =
+      (nextStatus === 'cancelled' || nextStatus === 'returned') &&
+      order.status !== 'cancelled' &&
+      order.status !== 'returned';
+
+    const nextPaymentStatus: OrderRecord['paymentStatus'] =
+      nextStatus === 'returned'
+        ? 'refunded'
+        : nextStatus === 'cancelled'
+          ? order.paymentStatus === 'paid'
+            ? 'refunded'
+            : 'failed'
+          : nextStatus === 'pending_payment'
+            ? 'pending'
+            : 'paid';
+
+    const updated: OrderRecord = {
+      ...order,
+      status: nextStatus,
+      statusLabel: ORDER_STATUS_LABELS[nextStatus],
+      paymentStatus: nextPaymentStatus,
+      refundAmount:
+        nextStatus === 'returned'
+          ? order.refundAmount ?? order.total
+          : undefined,
+      returnReason: nextStatus === 'returned' ? order.returnReason : undefined,
+      cancelReason: nextStatus === 'cancelled' ? order.cancelReason : undefined,
+      notificationLogs: [
+        ...(order.notificationLogs || []),
+        {
+          id: `nlog-${Date.now()}`,
+          channel: 'sms',
+          recipient: order.buyerPhone || order.buyerEmail || 'مشتری',
+          message: `وضعیت سفارش ${order.id} به «${ORDER_STATUS_LABELS[nextStatus]}» تغییر یافت.`,
+          sentAt: 'هم‌اکنون',
+        },
+      ],
+    };
+    onUpdateOrder(updated, shouldRestoreStock);
+    notifySaved(
+      shouldRestoreStock
+        ? `وضعیت سفارش به «${ORDER_STATUS_LABELS[nextStatus]}» تغییر یافت و موجودی انبار بازگردانده شد.`
+        : `وضعیت سفارش به «${ORDER_STATUS_LABELS[nextStatus]}» تغییر یافت.`
+    );
+  };
+
+  const handleSaveLogistics = (
+    order: OrderRecord,
+    postalTrackingCode: string,
+    shippingCarrier: string,
+    internalNotes: string
+  ) => {
+    onUpdateOrder({
+      ...order,
+      postalTrackingCode,
+      shippingCarrier,
+      internalNotes,
+    });
+    notifySaved('اطلاعات مرسوله، کد رهگیری پستی و یادداشت داخلی ذخیره شد.');
+  };
+
+  const handleSendNotification = (order: OrderRecord, channel: 'sms' | 'email') => {
+    const recipient =
+      channel === 'sms' ? order.buyerPhone || 'نامشخص' : order.buyerEmail || 'نامشخص';
+    const msg = `مشتری گرامی ${order.buyerName || ''}، سفارش ${order.id} در وضعیت «${
+      order.statusLabel
+    }» است.${order.postalTrackingCode ? ` کد رهگیری پستی: ${order.postalTrackingCode}` : ''}`;
+
+    onUpdateOrder({
+      ...order,
+      notificationLogs: [
+        ...(order.notificationLogs || []),
+        {
+          id: `nlog-${Date.now()}`,
+          channel,
+          recipient,
+          message: msg,
+          sentAt: 'هم‌اکنون',
+        },
+      ],
+    });
+    notifySaved(
+      channel === 'sms'
+        ? `اطلاع‌رسانی پیامکی برای ${recipient} ثبت و ارسال شد.`
+        : `ایمیل وضعیت سفارش برای ${recipient} ارسال شد.`
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Search & Status Filters */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-extrabold text-slate-900">
+              مدیریت سفارش‌ها، فاکتور و پیگیری ارسال
+            </h2>
+            <p className="text-xs text-slate-500">
+              جست‌وجو با شماره سفارش، کد رهگیری، نام خریدار و موبایل + مدیریت مرجوعی و استرداد
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {feedback && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{feedback}</span>
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-col md:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="جست‌وجو شماره سفارش (SH-...)، کد پیگیری، نام خریدار یا شماره موبایل..."
+              className="w-full pr-9 pl-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs focus:bg-white focus:border-[#0A1830] outline-none"
+            />
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | OrderStatus)}
+            aria-label="فیلتر وضعیت سفارش"
+            className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800"
+          >
+            <option value="all">همه وضعیت‌ها ({toPersianDigits(orders.length)})</option>
+            {ALL_STATUSES.map((st) => (
+              <option key={st} value={st}>
+                {ORDER_STATUS_LABELS[st]} (
+                {toPersianDigits(orders.filter((o) => o.status === st).length)})
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Master-Detail Orders Grid */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        {/* Orders List */}
+        <div className="xl:col-span-5 bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5 max-h-[760px] overflow-y-auto">
+          {filteredOrders.length === 0 ? (
+            <p className="text-xs text-slate-500 py-8 text-center">سفارشی مطابق فیلتر یافت نشد.</p>
+          ) : (
+            filteredOrders.map((o) => {
+              const active = selectedOrder?.id === o.id;
+              return (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => setSelectedOrderId(o.id)}
+                  className={`w-full text-right p-3.5 rounded-xl border transition cursor-pointer space-y-1.5 ${
+                    active
+                      ? 'bg-[#0A1830] text-white border-[#0A1830]'
+                      : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100 text-slate-900'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-xs" dir="ltr">
+                      #{o.id}
+                    </span>
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                        active ? 'bg-white/15 text-[#F5DFB5]' : 'bg-white border border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {o.statusLabel}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">{o.buyerName || 'خریدار فروشگاه'}</span>
+                    <span className="font-extrabold tabular-nums">{formatToman(o.total)}</span>
+                  </div>
+                  <div
+                    className={`flex items-center justify-between text-[11px] ${
+                      active ? 'text-slate-300' : 'text-slate-500'
+                    }`}
+                  >
+                    <span>کد پیگیری: {o.trackingCode}</span>
+                    <span>{o.date}</span>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {/* Selected Order Inspector */}
+        <div className="xl:col-span-7">
+          {selectedOrder ? (
+            <OrderDetailInspector
+              key={selectedOrder.id}
+              order={selectedOrder}
+              onStatusChange={handleStatusChange}
+              onSaveLogistics={handleSaveLogistics}
+              onSendNotification={handleSendNotification}
+              onOpenPrint={(mode) => setPrintMode(mode)}
+              onRecordCancel={(reason) => {
+                onUpdateOrder(
+                  {
+                    ...selectedOrder,
+                    status: 'cancelled',
+                    statusLabel: ORDER_STATUS_LABELS.cancelled,
+                    cancelReason: reason.trim() || 'لغو توسط مدیریت فروشگاه',
+                  },
+                  selectedOrder.status !== 'cancelled' && selectedOrder.status !== 'returned'
+                );
+                notifySaved('سفارش لغو شد و موجودی اقلام به انبار بازگشت.');
+              }}
+              onRecordReturn={(reason) => {
+                onUpdateOrder(
+                  {
+                    ...selectedOrder,
+                    status: 'returned',
+                    statusLabel: ORDER_STATUS_LABELS.returned,
+                    paymentStatus: 'refunded',
+                    refundAmount: selectedOrder.total,
+                    returnReason: reason.trim() || 'درخواست مرجوعی و استرداد وجه',
+                  },
+                  selectedOrder.status !== 'cancelled' && selectedOrder.status !== 'returned'
+                );
+                notifySaved('مرجوعی ثبت شد، موجودی بازگشت و استرداد وجه اعمال گردید.');
+              }}
+            />
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
+              {orders.length === 0
+                ? 'هیچ سفارشی در سیستم ثبت نشده است.'
+                : 'یک سفارش را از ستون سمت راست انتخاب کنید.'}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Printable Invoice / Packing Slip Modal */}
+      {printMode && selectedOrder && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="text-base font-extrabold text-slate-900">
+                {printMode === 'invoice' ? 'پیش‌نمایش فاکتور رسمی فروش' : 'برچسب پستی و بسته‌بندی'}
+              </h3>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0A1830] text-white text-xs font-bold cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>چاپ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintMode(null)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  بستن
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 border border-slate-300 rounded-xl space-y-4 text-xs">
+              <div className="flex justify-between items-start border-b border-slate-200 pb-3">
+                <div>
+                  <p className="font-editorial text-xl font-bold text-[#0A1830]">SHĀM GALLERY</p>
+                  <p className="text-slate-500">مزون و فروشگاه اینترنتی پوشاک لوکس شَـم گالری</p>
+                </div>
+                <div className="text-left space-y-1">
+                  <p className="font-bold">شماره سفارش: {selectedOrder.id}</p>
+                  <p>تاریخ: {selectedOrder.date}</p>
+                  <p>کد رهگیری: {selectedOrder.trackingCode}</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-3 rounded-lg">
+                <div>
+                  <p className="font-bold text-slate-900">گیرنده: {selectedOrder.buyerName || '—'}</p>
+                  <p className="text-slate-600">تلفن: {selectedOrder.buyerPhone || '—'}</p>
+                  <p className="text-slate-600">ایمیل: {selectedOrder.buyerEmail || '—'}</p>
+                </div>
+                <div>
+                  <p className="font-bold text-slate-900">نشانی ارسال:</p>
+                  <p className="text-slate-700">{selectedOrder.shippingAddress}</p>
+                </div>
+              </div>
+
+              {printMode === 'invoice' && (
+                <table className="w-full text-right border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-300 text-slate-600">
+                      <th className="py-2">محصول</th>
+                      <th className="py-2">رنگ / سایز</th>
+                      <th className="py-2">تعداد</th>
+                      <th className="py-2">مبلغ</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedOrder.items.map((item, idx) => (
+                      <tr key={idx} className="border-b border-slate-100">
+                        <td className="py-2 font-bold">{item.name}</td>
+                        <td className="py-2">
+                          {item.colorLabel} · {item.size}
+                        </td>
+                        <td className="py-2 tabular-nums">{toPersianDigits(item.quantity)}</td>
+                        <td className="py-2 tabular-nums">{formatToman(item.price * item.quantity)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              <div className="flex flex-wrap justify-between items-center pt-2 font-extrabold text-sm">
+                <span>روش ارسال: {selectedOrder.shippingMethodName || selectedOrder.shippingCarrier || 'ارسال ویژه'}</span>
+                <span>جمع کل قابل پرداخت: {formatToman(selectedOrder.total)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface OrderDetailInspectorProps {
+  order: OrderRecord;
+  onStatusChange: (order: OrderRecord, status: OrderStatus) => void;
+  onSaveLogistics: (order: OrderRecord, postal: string, carrier: string, note: string) => void;
+  onSendNotification: (order: OrderRecord, channel: 'sms' | 'email') => void;
+  onOpenPrint: (mode: 'invoice' | 'label') => void;
+  onRecordCancel: (reason: string) => void;
+  onRecordReturn: (reason: string) => void;
+}
+
+const OrderDetailInspector: React.FC<OrderDetailInspectorProps> = ({
+  order,
+  onStatusChange,
+  onSaveLogistics,
+  onSendNotification,
+  onOpenPrint,
+  onRecordCancel,
+  onRecordReturn,
+}) => {
+  const [postalCode, setPostalCode] = useState(order.postalTrackingCode || '');
+  const [carrier, setCarrier] = useState(order.shippingCarrier || 'پست پیشتاز / تیپاکس');
+  const [notes, setNotes] = useState(order.internalNotes || '');
+  const [cancelReason, setCancelReason] = useState(order.cancelReason || '');
+  const [returnReason, setReturnReason] = useState(order.returnReason || '');
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+        <div>
+          <h3 className="text-sm font-extrabold text-slate-900">
+            جزئیات سفارش <span dir="ltr">#{order.id}</span>
+          </h3>
+          <p className="text-xs text-slate-500">
+            کد پیگیری داخلی: {order.trackingCode} · تراکنش: {order.transactionRef || '—'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenPrint('invoice')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>فاکتور</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenPrint('label')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>برچسب ارسال</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Buyer & Payment Summary */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
+        <div className="space-y-1">
+          <p className="font-extrabold text-slate-900">اطلاعات خریدار</p>
+          <p>نام: {order.buyerName || '—'}</p>
+          <p>موبایل: {order.buyerPhone || '—'}</p>
+          <p>ایمیل: {order.buyerEmail || '—'}</p>
+          <p className="text-slate-600 pt-1">نشانی: {order.shippingAddress}</p>
+        </div>
+        <div className="space-y-1">
+          <p className="font-extrabold text-slate-900">اطلاعات پرداخت و مبلغ</p>
+          <p>درگاه: {order.paymentMethod}</p>
+          <p>
+            وضعیت مالی:{' '}
+            {order.paymentStatus === 'refunded'
+              ? 'مسترد شده'
+              : order.paymentStatus === 'paid'
+              ? 'پرداخت موفق'
+              : 'در انتظار تسویه'}
+          </p>
+          <p>تخفیف: {formatToman(order.discountAmount || 0)}</p>
+          <p>هزینه ارسال: {formatToman(order.shippingCost || 0)}</p>
+          <p className="font-extrabold text-slate-900 pt-1 tabular-nums">
+            مبلغ نهایی: {formatToman(order.total)}
+          </p>
+        </div>
+      </div>
+
+      {/* Items */}
+      <div className="space-y-2">
+        <p className="text-xs font-extrabold text-slate-900">اقلام سفارش</p>
+        <div className="space-y-1.5">
+          {order.items.map((item, i) => (
+            <div
+              key={i}
+              className="flex items-center justify-between text-xs p-2.5 rounded-xl bg-slate-50 border border-slate-200"
+            >
+              <div>
+                <span className="font-bold text-slate-900">{item.name}</span>
+                <span className="text-slate-500 mr-2">
+                  ({item.colorLabel} · سایز {item.size} × {toPersianDigits(item.quantity)})
+                </span>
+              </div>
+              <span className="font-bold tabular-nums">{formatToman(item.price * item.quantity)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Status Workflow Selector */}
+      <div className="space-y-2">
+        <p id="order-status-label" className="block text-xs font-extrabold text-slate-900">
+          تغییر وضعیت سفارش
+        </p>
+        <div role="group" aria-labelledby="order-status-label" className="flex flex-wrap gap-1.5">
+          {ALL_STATUSES.map((st) => (
+            <button
+              key={st}
+              type="button"
+              onClick={() => onStatusChange(order, st)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer border transition ${
+                order.status === st
+                  ? 'bg-[#0A1830] text-white border-[#0A1830]'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {ORDER_STATUS_LABELS[st]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Tracking Code, Carrier & Internal Notes */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 text-xs">
+        <div>
+          <label className="block font-bold text-slate-700 mb-1">کد رهگیری پستی / تیپاکس</label>
+          <input
+            type="text"
+            dir="ltr"
+            value={postalCode}
+            onChange={(e) => setPostalCode(e.target.value)}
+            placeholder="POST-1405-..."
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-left"
+          />
+        </div>
+        <div>
+          <label className="block font-bold text-slate-700 mb-1">شرکت حمل‌ونقل</label>
+          <input
+            type="text"
+            value={carrier}
+            onChange={(e) => setCarrier(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
+          />
+        </div>
+        <div className="md:col-span-2">
+          <label className="block font-bold text-slate-700 mb-1">یادداشت داخلی مدیران</label>
+          <textarea
+            rows={2}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="یادداشت ویژه بسته‌بندی، هماهنگی پیک یا پیگیری مشتری..."
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
+          />
+        </div>
+        <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => onSaveLogistics(order, postalCode, carrier, notes)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0A1830] text-white font-bold cursor-pointer"
+          >
+            <Truck className="w-3.5 h-3.5 text-[#C99E67]" />
+            <span>ذخیره اطلاعات ارسال و یادداشت</span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onSendNotification(order, 'sms')}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>ارسال پیامک وضعیت</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSendNotification(order, 'email')}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>ارسال ایمیل</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Cancel / Return & Refund Actions */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-slate-100 text-xs">
+        <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2">
+          <p className="font-bold text-rose-900">لغو سفارش با بازگشت موجودی</p>
+          <input
+            type="text"
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+            placeholder="دلیل لغو سفارش..."
+            className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-rose-200"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              onRecordCancel(cancelReason);
+              setCancelReason('');
+            }}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold cursor-pointer"
+          >
+            <XCircle className="w-3.5 h-3.5" />
+            <span>لغو سفارش</span>
+          </button>
+        </div>
+
+        <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+          <p className="font-bold text-amber-900">ثبت مرجوعی و استرداد وجه</p>
+          <input
+            type="text"
+            value={returnReason}
+            onChange={(e) => setReturnReason(e.target.value)}
+            placeholder="علت مرجوعی کالا..."
+            className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-amber-200"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              onRecordReturn(returnReason);
+              setReturnReason('');
+            }}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-700 text-white font-bold cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>ثبت مرجوعی و استرداد</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Notification Log */}
+      {order.notificationLogs && order.notificationLogs.length > 0 && (
+        <div className="pt-2 border-t border-slate-100 space-y-1.5 text-[11px] text-slate-600">
+          <p className="font-bold text-slate-800">تاریخچه اطلاع‌رسانی به خریدار:</p>
+          {order.notificationLogs.slice(-4).map((log) => (
+            <div key={log.id} className="flex justify-between gap-2 bg-slate-50 px-3 py-1.5 rounded-lg">
+              <span>
+                [{log.channel === 'sms' ? 'پیامک' : 'ایمیل'}] {log.message}
+              </span>
+              <span className="shrink-0 text-slate-400">{log.sentAt}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
