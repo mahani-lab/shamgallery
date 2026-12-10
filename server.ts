@@ -7,7 +7,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import helmet from 'helmet';
 import { DEFAULT_SITE_CONTENT } from './src/data/siteContent.ts';
 import { createInitialStoreDatabase } from './src/data/storeSeeds.ts';
 import type {
@@ -33,7 +32,10 @@ import {
   computeGa4Report,
   type ResetStatsScope,
   resetStoreDatabaseStats,
+  resetStoreDatabaseStatsScopes,
+  syncProductPriceFromCost,
 } from './src/utils/adminAnalytics.ts';
+import { formatTehranNowPersian } from './src/utils/jalali.ts';
 import {
   buildStoreProductFromMappedItem,
   isPrivateIpAddress,
@@ -99,7 +101,7 @@ interface PendingTwoFactor {
 
 interface PendingOtpRecord {
   otpId: string;
-  scope: 'store' | 'admin';
+  scope: 'store' | 'admin' | 'store-reset' | 'admin-reset';
   userId: string;
   phone: string;
   code: string;
@@ -139,10 +141,7 @@ function isStaffRole(role: AdminRole): boolean {
 }
 
 function nowFormattedPersian(): string {
-  const d = new Date();
-  const hh = toPersianDigits(String(d.getHours()).padStart(2, '0'));
-  const mm = toPersianDigits(String(d.getMinutes()).padStart(2, '0'));
-  return `امروز · ${hh}:${mm}`;
+  return formatTehranNowPersian();
 }
 
 function ensureDataDir() {
@@ -208,20 +207,37 @@ function loadOrCreateState(): { db: StoreDatabase; secrets: ServerSecrets } {
             packagingCost: p.packagingCost,
             prepMaterialsCost: p.prepMaterialsCost,
             shippingAllocation: p.shippingAllocation,
+            taxAndFeePercent: p.taxAndFeePercent,
+            targetProfitPercent: p.targetProfitPercent,
           },
         ])
       );
       const hydratedProducts = Array.isArray(raw.products)
         ? raw.products.map((p) => {
             const seedCosts = seedCostMap.get(p.id);
-            if (!seedCosts) return p;
-            return {
+            const mergedBuy = p.buyCostPrice ?? seedCosts?.buyCostPrice;
+            const migratedTaxPct =
+              p.taxAndFeePercent ??
+              seedCosts?.taxAndFeePercent ??
+              (p.taxAndFeeCost && p.taxAndFeeCost > 0 && mergedBuy && mergedBuy > 0
+                ? Number(((p.taxAndFeeCost / mergedBuy) * 100).toFixed(2))
+                : undefined);
+            if (!seedCosts) {
+              const nextNonSeed =
+                migratedTaxPct !== undefined && p.taxAndFeePercent === undefined
+                  ? { ...p, taxAndFeePercent: migratedTaxPct }
+                  : p;
+              return syncProductPriceFromCost(nextNonSeed);
+            }
+            return syncProductPriceFromCost({
               ...p,
-              buyCostPrice: p.buyCostPrice ?? seedCosts.buyCostPrice,
+              buyCostPrice: mergedBuy,
               packagingCost: p.packagingCost ?? seedCosts.packagingCost,
               prepMaterialsCost: p.prepMaterialsCost ?? seedCosts.prepMaterialsCost,
               shippingAllocation: p.shippingAllocation ?? seedCosts.shippingAllocation,
-            };
+              taxAndFeePercent: migratedTaxPct,
+              targetProfitPercent: p.targetProfitPercent ?? seedCosts.targetProfitPercent,
+            });
           })
         : initialDb.products;
 
@@ -656,6 +672,12 @@ function getSessionFromReq(
   return { session, user };
 }
 
+function isSmsGatewayConfigured(): boolean {
+  const sms = state.db.smsSettings;
+  const apiKey = (state.secrets.smsApiKey || '').trim();
+  return Boolean(sms && sms.enabled && sms.provider !== 'none' && apiKey);
+}
+
 async function dispatchSmsOtp(
   phone: string,
   code: string
@@ -809,8 +831,8 @@ function isAllowedSubdomainOrigin(origin: string, reqHost: string): boolean {
 function isAdminRequest(req: Request): boolean {
   const host = String(req.headers.host || req.hostname || '').toLowerCase();
   if (host.startsWith('admin.')) return true;
-  const pathname = req.path || req.originalUrl || '';
-  return pathname === '/admin' || pathname.startsWith('/admin/');
+  const rawUrl = (req.originalUrl || req.url || req.path || '').split('?')[0];
+  return rawUrl === '/admin.html' || rawUrl === '/admin' || rawUrl.startsWith('/admin/');
 }
 
 function escapeXml(value: string): string {
@@ -1081,29 +1103,6 @@ async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
-    app.disable('x-powered-by');
-
-  app.use(
-    helmet({
-      contentSecurityPolicy: false,
-      crossOriginEmbedderPolicy: false,
-      hsts: {
-        maxAge: 31536000,
-        includeSubDomains: false,
-      },
-      frameguard: {
-        action: 'sameorigin',
-      },
-    })
-  );
-
-  app.use((req, res, next) => {
-    res.setHeader(
-      'Permissions-Policy',
-      'camera=(), microphone=(), geolocation=(), payment=()'
-    );
-    next();
-  });
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1297,7 +1296,7 @@ async function startServer() {
         (o.buyerPhone && normUserPhone && normalizePhoneInput(o.buyerPhone) === normUserPhone)
     );
     const customerTickets = state.db.tickets.filter(
-      (t) => t.userEmail.toLowerCase() === user.email.toLowerCase()
+      (t) => Boolean(user.email) && t.userEmail.toLowerCase() === user.email.toLowerCase()
     );
     const customerAddresses = state.db.addresses.filter(
       (a) => !a.userId || a.userId === user.id
@@ -1380,6 +1379,13 @@ async function startServer() {
       return;
     }
 
+    if (!isSmsGatewayConfigured()) {
+      res.status(400).json({
+        error: 'درگاه پیامکی فعال نیست. لطفاً ابتدا پنل پیامکی را در بخش امنیت و زیرساخت پنل مدیریت متصل و فعال کنید.',
+      });
+      return;
+    }
+
     const code = String(crypto.randomInt(100000, 999999));
     const expirySeconds = state.db.smsSettings?.otpExpirySeconds || 120;
     const otpId = crypto.randomBytes(16).toString('hex');
@@ -1392,17 +1398,22 @@ async function startServer() {
       expiresAt: Date.now() + expirySeconds * 1000,
       wrongAttempts: 0,
     });
-    otpRequestCooldownMap.set(cooldownKey, Date.now() + 30 * 1000);
 
     try {
       const delivery = await dispatchSmsOtp(cleanPhone, code);
+      if (!delivery.sentViaGateway) {
+        pendingOtpMap.delete(otpId);
+        res.status(400).json({ error: 'ارسال پیامک به دلیل غیرفعال بودن درگاه پیامکی امکان‌پذیر نیست.' });
+        return;
+      }
+      otpRequestCooldownMap.set(cooldownKey, Date.now() + 30 * 1000);
       res.json({
         otpId,
         expiresInSeconds: expirySeconds,
-        sentViaGateway: delivery.sentViaGateway,
-        devVerificationHint: delivery.sentViaGateway ? undefined : code,
+        sentViaGateway: true,
       });
     } catch (err) {
+      pendingOtpMap.delete(otpId);
       res.status(502).json({
         error: err instanceof Error ? err.message : 'خطا در ارسال پیامک تایید.',
       });
@@ -1458,28 +1469,38 @@ async function startServer() {
   app.post('/api/store/auth/register', (req, res) => {
     const { fullName = '', email = '', phone = '', password = '' } = req.body || {};
     const cleanName = String(fullName).trim();
-    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPhone = normalizePhoneInput(String(phone));
     const cleanPass = String(password);
 
-    if (cleanName.length < 2 || !cleanEmail.includes('@') || !/^09\d{9}$/.test(cleanPhone) || cleanPass.length < 6) {
-      res.status(400).json({ error: 'اطلاعات ثبت‌نام ناقص یا شماره موبایل نامعتبر است (فرمت صحیح: 09xxxxxxxxx).' });
+    if (cleanName.length < 2 || !/^09\d{9}$/.test(cleanPhone) || cleanPass.length < 6) {
+      res.status(400).json({
+        error: 'نام، شماره موبایل معتبر (فرمت 09xxxxxxxxx) یا رمز عبور (حداقل ۶ کاراکتر) را بررسی کنید.',
+      });
+      return;
+    }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ error: 'فرمت ایمیل واردشده معتبر نیست.' });
       return;
     }
     if (
       state.db.managedUsers.some(
         (u) =>
-          u.email.toLowerCase() === cleanEmail ||
-          normalizePhoneInput(u.phone) === cleanPhone
+          normalizePhoneInput(u.phone) === cleanPhone ||
+          (cleanEmail && u.email && u.email.toLowerCase() === cleanEmail)
       )
     ) {
-      res.status(409).json({ error: 'حسابی با این ایمیل یا شماره موبایل قبلاً ثبت شده است.' });
+      res.status(409).json({
+        error: cleanEmail
+          ? 'حسابی با این شماره موبایل یا ایمیل قبلاً ثبت شده است.'
+          : 'حسابی با این شماره موبایل قبلاً ثبت شده است.',
+      });
       return;
     }
 
     const newUser: ManagedUser = {
       id: `usr-${Date.now()}`,
-      username: cleanEmail.split('@')[0],
+      username: cleanEmail ? cleanEmail.split('@')[0] : cleanPhone,
       fullName: cleanName,
       email: cleanEmail,
       phone: cleanPhone,
@@ -1505,6 +1526,111 @@ async function startServer() {
       tickets: [],
       addresses: [],
     });
+  });
+
+  // Customer Password Reset via Real SMS Gateway
+  app.post('/api/store/auth/password-reset/request', async (req, res) => {
+    const cleanPhone = normalizePhoneInput(String(req.body?.phone || ''));
+    if (!/^09\d{9}$/.test(cleanPhone)) {
+      res.status(400).json({ error: 'لطفاً شماره موبایل معتبر ۱۱ رقمی (شروع با 09) وارد کنید.' });
+      return;
+    }
+    if (!isSmsGatewayConfigured()) {
+      res.status(400).json({
+        error: 'درگاه پیامکی برای ارسال کد بازیابی رمز عبور متصل یا فعال نیست.',
+      });
+      return;
+    }
+
+    const cooldownKey = `store-reset:${cleanPhone}:${req.ip}`;
+    const nextAllowedAt = otpRequestCooldownMap.get(cooldownKey) || 0;
+    if (Date.now() < nextAllowedAt) {
+      const waitSec = Math.ceil((nextAllowedAt - Date.now()) / 1000);
+      res.status(429).json({
+        error: `لطفاً ${toPersianDigits(waitSec)} ثانیه دیگر برای ارسال مجدد کد صبر کنید.`,
+      });
+      return;
+    }
+
+    const user = findUserByPhone(cleanPhone);
+    if (!user) {
+      res.status(404).json({ error: 'حساب کاربری با این شماره موبایل یافت نشد.' });
+      return;
+    }
+    if (user.status !== 'active') {
+      res.status(403).json({ error: user.blockReason || 'این حساب کاربری غیرفعال یا مسدود شده است.' });
+      return;
+    }
+
+    const code = String(crypto.randomInt(100000, 999999));
+    const expirySeconds = state.db.smsSettings?.otpExpirySeconds || 120;
+    const otpId = crypto.randomBytes(16).toString('hex');
+    pendingOtpMap.set(otpId, {
+      otpId,
+      scope: 'store-reset',
+      userId: user.id,
+      phone: cleanPhone,
+      code,
+      expiresAt: Date.now() + expirySeconds * 1000,
+      wrongAttempts: 0,
+    });
+
+    try {
+      const delivery = await dispatchSmsOtp(cleanPhone, code);
+      if (!delivery.sentViaGateway) {
+        pendingOtpMap.delete(otpId);
+        res.status(400).json({ error: 'ارسال پیامک بازیابی از طریق درگاه انجام نشد.' });
+        return;
+      }
+      otpRequestCooldownMap.set(cooldownKey, Date.now() + 30 * 1000);
+      res.json({ otpId, expiresInSeconds: expirySeconds, sentViaGateway: true });
+    } catch (err) {
+      pendingOtpMap.delete(otpId);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'خطا در ارسال پیامک بازیابی رمز عبور.',
+      });
+    }
+  });
+
+  app.post('/api/store/auth/password-reset/confirm', (req, res) => {
+    const otpId = String(req.body?.otpId || '').trim();
+    const cleanPhone = normalizePhoneInput(String(req.body?.phone || ''));
+    const code = normalizePhoneInput(String(req.body?.code || '')).replace(/\D/g, '');
+    const newPassword = String(req.body?.newPassword || '');
+
+    if (newPassword.trim().length < 6) {
+      res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.' });
+      return;
+    }
+
+    const record = pendingOtpMap.get(otpId);
+    if (!record || record.scope !== 'store-reset' || record.phone !== cleanPhone || Date.now() > record.expiresAt) {
+      if (record && Date.now() > record.expiresAt) pendingOtpMap.delete(otpId);
+      res.status(401).json({ error: 'کد تایید پیامکی منقضی شده یا نامعتبر است.' });
+      return;
+    }
+    if (record.code !== code) {
+      record.wrongAttempts += 1;
+      if (record.wrongAttempts >= 5) {
+        pendingOtpMap.delete(otpId);
+        res.status(401).json({ error: 'تعداد خطای کد زیاد بود. لطفاً کد جدید درخواست کنید.' });
+        return;
+      }
+      res.status(401).json({ error: 'کد تایید واردشده نادرست است.' });
+      return;
+    }
+
+    const user = state.db.managedUsers.find((u) => u.id === record.userId);
+    if (!user || user.status !== 'active') {
+      res.status(403).json({ error: 'حساب کاربری غیرفعال است.' });
+      return;
+    }
+
+    pendingOtpMap.delete(otpId);
+    state.secrets.passwordHashes[user.id] = hashPassword(newPassword.trim());
+    appendActivityLog(user.fullName, 'بازنشانی رمز عبور حساب کاربری با تایید پیامکی', 'auth', 'info');
+    schedulePersist({ immediate: true, includeSecrets: true, invalidatePublic: false });
+    res.json({ ok: true, message: 'رمز عبور جدید با موفقیت ثبت شد. اکنون می‌توانید وارد شوید.' });
   });
 
   app.get('/api/store/auth/me', (req, res) => {
@@ -1538,38 +1664,12 @@ async function startServer() {
   app.put('/api/store/profile', (req, res) => {
     const resolved = getSessionFromReq(req);
     if (!resolved) {
-      res.status(401).json({ error: 'برای ویرایش پروفایل ابتدا وارد حساب کاربری خود شوید.' });
+      res.status(401).json({ error: 'ابتدا وارد حساب کاربری خود شوید.' });
       return;
     }
-    const { name = '', email = '', phone = '' } = req.body || {};
-    const cleanName = String(name).trim();
-    const cleanEmail = String(email).trim().toLowerCase();
-    const cleanPhone = normalizePhoneInput(String(phone));
-    if (cleanName.length < 2 || !cleanEmail.includes('@') || cleanPhone.length < 10) {
-      res.status(400).json({ error: 'نام، ایمیل یا شماره موبایل معتبر نیست.' });
-      return;
-    }
-    const dupEmail = state.db.managedUsers.some(
-      (u) => u.id !== resolved.user.id && u.email.toLowerCase() === cleanEmail
-    );
-    if (dupEmail) {
-      res.status(409).json({ error: 'این ایمیل قبلاً برای حساب دیگری ثبت شده است.' });
-      return;
-    }
-    resolved.user.fullName = cleanName;
-    resolved.user.email = cleanEmail;
-    resolved.user.phone = cleanPhone;
-    resolved.session.userName = cleanName;
-    if (state.db.userProfile.email.toLowerCase() === resolved.user.email.toLowerCase() || resolved.user.id === 'usr-customer-1') {
-      state.db.userProfile = {
-        ...state.db.userProfile,
-        name: cleanName,
-        email: cleanEmail,
-        phone: cleanPhone,
-      };
-    }
-    schedulePersist({ immediate: true, invalidatePublic: false });
-    res.json({ user: sanitizeUser(resolved.user) });
+    res.status(403).json({
+      error: 'امکان تغییر مشخصات حساب کاربری پس از ثبت‌نام غیرفعال است.',
+    });
   });
 
   app.post('/api/store/addresses', (req, res) => {
@@ -3103,6 +3203,12 @@ async function startServer() {
     loginAttempts.delete(throttleKey);
 
     if (state.db.securitySettings.twoFactorRequiredForAdmins || user.twoFactorEnabled) {
+      if (!isSmsGatewayConfigured()) {
+        res.status(400).json({
+          error: 'ورود دو مرحله‌ای پیامکی فعال است اما درگاه پیامکی متصل نیست. ابتدا درگاه پیامکی را پیکربندی کنید.',
+        });
+        return;
+      }
       const challengeId = crypto.randomBytes(16).toString('hex');
       const code = String(crypto.randomInt(100000, 999999));
       pendingTwoFactorMap.set(challengeId, {
@@ -3111,11 +3217,24 @@ async function startServer() {
         code,
         expiresAt: Date.now() + 5 * 60 * 1000,
       });
-      res.json({
-        requiresTwoFactor: true,
-        challengeId,
-        devVerificationHint: code,
-      });
+      dispatchSmsOtp(user.phone, code)
+        .then((delivery) => {
+          if (!delivery.sentViaGateway) {
+            pendingTwoFactorMap.delete(challengeId);
+            res.status(400).json({ error: 'درگاه پیامکی برای ارسال کد دو مرحله‌ای فعال نیست.' });
+            return;
+          }
+          res.json({
+            requiresTwoFactor: true,
+            challengeId,
+          });
+        })
+        .catch((err) => {
+          pendingTwoFactorMap.delete(challengeId);
+          res.status(502).json({
+            error: err instanceof Error ? err.message : 'خطا در ارسال پیامک تایید دو مرحله‌ای.',
+          });
+        });
       return;
     }
 
@@ -3163,6 +3282,13 @@ async function startServer() {
       return;
     }
 
+    if (!isSmsGatewayConfigured()) {
+      res.status(400).json({
+        error: 'درگاه پیامکی فعال نیست. لطفاً ابتدا از بخش امنیت و زیرساخت پنل مدیریت، پنل پیامکی را متصل و فعال کنید.',
+      });
+      return;
+    }
+
     const code = String(crypto.randomInt(100000, 999999));
     const expirySeconds = state.db.smsSettings?.otpExpirySeconds || 120;
     const otpId = crypto.randomBytes(16).toString('hex');
@@ -3175,21 +3301,133 @@ async function startServer() {
       expiresAt: Date.now() + expirySeconds * 1000,
       wrongAttempts: 0,
     });
-    otpRequestCooldownMap.set(cooldownKey, Date.now() + 30 * 1000);
 
     try {
       const delivery = await dispatchSmsOtp(cleanPhone, code);
+      if (!delivery.sentViaGateway) {
+        pendingOtpMap.delete(otpId);
+        res.status(400).json({ error: 'درگاه پیامکی برای ارسال کد فعال نیست.' });
+        return;
+      }
+      otpRequestCooldownMap.set(cooldownKey, Date.now() + 30 * 1000);
       res.json({
         otpId,
         expiresInSeconds: expirySeconds,
-        sentViaGateway: delivery.sentViaGateway,
-        devVerificationHint: delivery.sentViaGateway ? undefined : code,
+        sentViaGateway: true,
       });
     } catch (err) {
+      pendingOtpMap.delete(otpId);
       res.status(502).json({
         error: err instanceof Error ? err.message : 'خطا در ارسال پیامک کد ورود مدیر.',
       });
     }
+  });
+
+  // Admin Password Reset via Real SMS Gateway
+  app.post('/api/admin/auth/password-reset/request', async (req, res) => {
+    const cleanPhone = normalizePhoneInput(String(req.body?.phone || ''));
+    if (!/^09\d{9}$/.test(cleanPhone)) {
+      res.status(400).json({ error: 'لطفاً شماره موبایل معتبر ۱۱ رقمی (شروع با 09) وارد کنید.' });
+      return;
+    }
+    if (!isSmsGatewayConfigured()) {
+      res.status(400).json({
+        error: 'درگاه پیامکی متصل یا فعال نیست. بازیابی پیامکی نیازمند اتصال پنل پیامکی فعال است.',
+      });
+      return;
+    }
+
+    const cooldownKey = `admin-reset:${cleanPhone}:${req.ip}`;
+    const nextAllowedAt = otpRequestCooldownMap.get(cooldownKey) || 0;
+    if (Date.now() < nextAllowedAt) {
+      const waitSec = Math.ceil((nextAllowedAt - Date.now()) / 1000);
+      res.status(429).json({ error: `لطفاً ${toPersianDigits(waitSec)} ثانیه دیگر صبر کنید.` });
+      return;
+    }
+
+    const user = findUserByPhone(cleanPhone);
+    if (!user) {
+      res.status(404).json({ error: 'حساب مدیریتی با این شماره موبایل یافت نشد.' });
+      return;
+    }
+    if (!isStaffRole(user.role)) {
+      res.status(403).json({ error: 'این شماره متعلق به مدیر نیست.' });
+      return;
+    }
+    if (user.status !== 'active') {
+      res.status(403).json({ error: user.blockReason || 'حساب مدیر معلق شده است.' });
+      return;
+    }
+
+    const code = String(crypto.randomInt(100000, 999999));
+    const expirySeconds = state.db.smsSettings?.otpExpirySeconds || 120;
+    const otpId = crypto.randomBytes(16).toString('hex');
+    pendingOtpMap.set(otpId, {
+      otpId,
+      scope: 'admin-reset',
+      userId: user.id,
+      phone: cleanPhone,
+      code,
+      expiresAt: Date.now() + expirySeconds * 1000,
+      wrongAttempts: 0,
+    });
+
+    try {
+      const delivery = await dispatchSmsOtp(cleanPhone, code);
+      if (!delivery.sentViaGateway) {
+        pendingOtpMap.delete(otpId);
+        res.status(400).json({ error: 'ارسال پیامک بازیابی از طریق درگاه انجام نشد.' });
+        return;
+      }
+      otpRequestCooldownMap.set(cooldownKey, Date.now() + 30 * 1000);
+      res.json({ otpId, expiresInSeconds: expirySeconds, sentViaGateway: true });
+    } catch (err) {
+      pendingOtpMap.delete(otpId);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'خطا در ارسال پیامک بازیابی رمز مدیر.',
+      });
+    }
+  });
+
+  app.post('/api/admin/auth/password-reset/confirm', (req, res) => {
+    const otpId = String(req.body?.otpId || '').trim();
+    const cleanPhone = normalizePhoneInput(String(req.body?.phone || ''));
+    const code = normalizePhoneInput(String(req.body?.code || '')).replace(/\D/g, '');
+    const newPassword = String(req.body?.newPassword || '');
+
+    if (newPassword.trim().length < 6) {
+      res.status(400).json({ error: 'رمز عبور جدید مدیر باید حداقل ۶ کاراکتر باشد.' });
+      return;
+    }
+
+    const record = pendingOtpMap.get(otpId);
+    if (!record || record.scope !== 'admin-reset' || record.phone !== cleanPhone || Date.now() > record.expiresAt) {
+      if (record && Date.now() > record.expiresAt) pendingOtpMap.delete(otpId);
+      res.status(401).json({ error: 'کد تایید پیامکی منقضی شده یا نامعتبر است.' });
+      return;
+    }
+    if (record.code !== code) {
+      record.wrongAttempts += 1;
+      if (record.wrongAttempts >= 5) {
+        pendingOtpMap.delete(otpId);
+        res.status(401).json({ error: 'تعداد خطای کد زیاد بود. لطفاً کد جدید درخواست کنید.' });
+        return;
+      }
+      res.status(401).json({ error: 'کد تایید واردشده نادرست است.' });
+      return;
+    }
+
+    const user = state.db.managedUsers.find((u) => u.id === record.userId);
+    if (!user || !isStaffRole(user.role) || user.status !== 'active') {
+      res.status(403).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+
+    pendingOtpMap.delete(otpId);
+    state.secrets.passwordHashes[user.id] = hashPassword(newPassword.trim());
+    appendActivityLog(user.fullName, 'بازنشانی رمز عبور مدیر از طریق تایید پیامکی', 'security', 'warning');
+    schedulePersist({ immediate: true, includeSecrets: true, invalidatePublic: false });
+    res.json({ ok: true, message: 'رمز عبور مدیر با موفقیت تغییر کرد.' });
   });
 
   app.post('/api/admin/auth/otp/verify', (req, res) => {
@@ -3326,14 +3564,22 @@ async function startServer() {
         res.status(400).json({ error: 'شماره موبایل تست معتبر نیست (مثال: 09214908775).' });
         return;
       }
+      if (!isSmsGatewayConfigured()) {
+        res.status(400).json({
+          error: 'برای ارسال پیامک تست، ابتدا ارائه‌دهنده پیامکی و کلید API را وارد کرده و تیک فعال‌سازی را بزنید.',
+        });
+        return;
+      }
       try {
         const testCode = String(crypto.randomInt(100000, 999999));
         const delivery = await dispatchSmsOtp(testPhone, testCode);
+        if (!delivery.sentViaGateway) {
+          res.status(400).json({ error: 'ارسال پیامک تست از طریق درگاه انجام نشد.' });
+          return;
+        }
         nextSms.lastTestedAt = nowFormattedPersian();
         state.db.smsSettings = nextSms;
-        testResultMessage = delivery.sentViaGateway
-          ? `پیامک تست (کد ${testCode}) از طریق درگاه ارسال شد.`
-          : `پیکربندی ذخیره شد (کد تست پیش‌نمایش بدون درگاه فعال: ${testCode}).`;
+        testResultMessage = 'پیامک تست با موفقیت به درگاه پیامکی ارسال شد.';
       } catch (err) {
         res.status(502).json({
           error: err instanceof Error ? err.message : 'ارسال پیامک تست ناموفق بود.',
@@ -3370,8 +3616,13 @@ async function startServer() {
       activityCategory?: SecurityLogEntry['category'];
     };
 
-    if (patch.products && hasAdminPermission(user, 'manage_products')) {
-      state.db.products = patch.products;
+    if (
+      patch.products &&
+      (hasAdminPermission(user, 'manage_products') ||
+        hasAdminPermission(user, 'manage_finance') ||
+        hasAdminPermission(user, 'manage_reports'))
+    ) {
+      state.db.products = patch.products.map(syncProductPriceFromCost);
     }
     if (patch.categories && hasAdminPermission(user, 'manage_categories')) {
       state.db.categories = patch.categories;
@@ -3449,7 +3700,7 @@ async function startServer() {
     if (patch.abandonedCarts && (hasAdminPermission(user, 'manage_security') || hasAdminPermission(user, 'manage_discounts'))) {
       state.db.abandonedCarts = patch.abandonedCarts;
     }
-    if (patch.scheduledBanners && (hasAdminPermission(user, 'manage_security') || hasAdminPermission(user, 'manage_discounts') || hasAdminPermission(user, 'edit_elementor'))) {
+    if (patch.scheduledBanners && (hasAdminPermission(user, 'manage_security') || hasAdminPermission(user, 'manage_discounts') || hasAdminPermission(user, 'edit_elementor') || hasAdminPermission(user, 'manage_menus'))) {
       state.db.scheduledBanners = patch.scheduledBanners;
     }
     if (patch.securitySettings && hasAdminPermission(user, 'manage_security')) {
@@ -3869,42 +4120,56 @@ async function startServer() {
     });
   });
 
-  // Reset per-section or full-site statistics / test activity data
-  app.post('/api/admin/reset-stats', requireAdmin(), (req: AuthedRequest, res) => {
+  // Reset per-section or full-site statistics / test activity data (Super Admin Only)
+  app.post('/api/admin/reset-stats', requireAdmin('manage_security'), (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const scope = String(req.body?.scope || '') as ResetStatsScope;
-    const scopePermissions: Record<ResetStatsScope, AdminPermission[]> = {
-      all: ['manage_security'],
-      dashboard: ['manage_dashboard'],
-      orders: ['manage_orders'],
-      customers_stats: ['manage_customers'],
-      reports: ['manage_reports'],
-      analytics: ['manage_analytics'],
-      products_stats: ['manage_products'],
-      discounts_stats: ['manage_discounts'],
-      relations: ['manage_relations'],
-      seo_hits: ['manage_plugins_seo'],
-      finance: ['manage_finance'],
-      logs: ['manage_security', 'manage_users'],
-    };
-    const allowedPerms = scopePermissions[scope];
-    if (!allowedPerms) {
-      res.status(400).json({ error: 'محدوده بازنشانی آمار نامعتبر است.' });
-      return;
-    }
-    if (!allowedPerms.some((perm) => hasAdminPermission(user, perm))) {
-      res.status(403).json({ error: 'شما مجوز بازنشانی آمار این بخش را ندارید.' });
+    if (user.role !== 'super-admin') {
+      res.status(403).json({
+        error: 'بازنشانی آمار و داده‌های سایت فقط برای مدیر کل سیستم (Super Admin) مجاز است.',
+      });
       return;
     }
 
-    state.db = resetStoreDatabaseStats(state.db, scope);
-    if (scope !== 'all' && scope !== 'logs') {
-      appendActivityLog(user.fullName, `بازنشانی و صفر کردن آمار بخش (${scope})`, 'security', 'warning');
+    const allowedScopes = new Set<ResetStatsScope>([
+      'all',
+      'dashboard',
+      'orders',
+      'customers_stats',
+      'reports',
+      'analytics',
+      'products_stats',
+      'discounts_stats',
+      'relations',
+      'seo_hits',
+      'finance',
+      'logs',
+    ]);
+
+    const rawScopes: ResetStatsScope[] = Array.isArray(req.body?.scopes)
+      ? (req.body.scopes as unknown[]).map((s) => String(s) as ResetStatsScope)
+      : req.body?.scope
+        ? [String(req.body.scope) as ResetStatsScope]
+        : [];
+
+    const validScopes = rawScopes.filter((s) => allowedScopes.has(s));
+    if (validScopes.length === 0) {
+      res.status(400).json({ error: 'حداقل یک بخش معتبر برای بازنشانی انتخاب کنید.' });
+      return;
+    }
+
+    state.db = resetStoreDatabaseStatsScopes(state.db, validScopes);
+    if (!validScopes.includes('all') && !validScopes.includes('logs')) {
+      appendActivityLog(
+        user.fullName,
+        `بازنشانی و صفر کردن بخش‌های انتخاب‌شده (${validScopes.join('، ')})`,
+        'security',
+        'warning'
+      );
     }
     schedulePersist({ immediate: true, invalidatePublic: true });
     res.json({
       ok: true,
-      scope,
+      scopes: validScopes,
       state: buildFilteredAdminState(user),
     });
   });
@@ -4206,14 +4471,15 @@ async function startServer() {
         next();
         return;
       }
-      const reqPath = req.path || '/';
+      const reqPath = (req.originalUrl || req.path || '/').split('?')[0];
+      const isHtmlPage = reqPath === '/' || reqPath === '/index.html' || reqPath === '/admin.html';
       const isInternalOrAsset =
         reqPath.startsWith('/api/') ||
         reqPath.startsWith('/@') ||
         reqPath.startsWith('/src/') ||
         reqPath.startsWith('/node_modules/') ||
         reqPath.startsWith('/assets/') ||
-        /\.[a-zA-Z0-9]+$/.test(reqPath);
+        (!isHtmlPage && /\.[a-zA-Z0-9]+$/.test(reqPath));
       if (isInternalOrAsset) {
         next();
         return;
