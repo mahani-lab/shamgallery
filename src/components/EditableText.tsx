@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Pencil, Check } from 'lucide-react';
+import { Pencil, Check, Trash2, RotateCcw } from 'lucide-react';
 
 interface EditableTextProps {
   contentKey: string;
@@ -9,6 +9,9 @@ interface EditableTextProps {
   as?: 'span' | 'h1' | 'h2' | 'h3' | 'p';
   className?: string;
   multiline?: boolean;
+  elementId?: string;
+  hidden?: boolean;
+  onToggleHide?: (elementId: string, hide: boolean) => void;
 }
 
 export const EditableText: React.FC<EditableTextProps> = ({
@@ -19,6 +22,9 @@ export const EditableText: React.FC<EditableTextProps> = ({
   as: Tag = 'span',
   className = '',
   multiline = false,
+  elementId,
+  hidden = false,
+  onToggleHide,
 }) => {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
@@ -29,8 +35,29 @@ export const EditableText: React.FC<EditableTextProps> = ({
     }
   }, [value, editing]);
 
+  const resolvedElementId = elementId || `el:${contentKey}`;
+
   if (!editMode) {
+    if (hidden) return null;
     return <Tag className={className}>{value}</Tag>;
+  }
+
+  if (hidden) {
+    return (
+      <span
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onToggleHide?.(resolvedElementId, false);
+        }}
+        title="این المان مخفی یا حذف شده است — برای بازگردانی کلیک کنید"
+        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-dashed border-rose-400 bg-rose-950/75 text-rose-100 text-[11px] font-semibold cursor-pointer hover:bg-rose-900 transition"
+      >
+        <RotateCcw className="w-3 h-3" />
+        <span className="line-through opacity-75">{value || contentKey}</span>
+        <span>(بازگردانی)</span>
+      </span>
+    );
   }
 
   if (editing) {
@@ -65,17 +92,47 @@ export const EditableText: React.FC<EditableTextProps> = ({
             autoFocus
           />
         )}
-        <button
-          type="button"
+        <span
+          role="button"
+          tabIndex={0}
           onClick={() => {
             onSave(contentKey, draft);
             setEditing(false);
           }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onSave(contentKey, draft);
+              setEditing(false);
+            }
+          }}
           aria-label="ذخیره متن"
-          className="p-1 rounded bg-[#C99E67] text-white hover:bg-[#B5874B] cursor-pointer"
+          className="inline-flex items-center justify-center p-1 rounded bg-[#C99E67] text-white hover:bg-[#B5874B] cursor-pointer"
         >
           <Check className="w-3.5 h-3.5" />
-        </button>
+        </span>
+        {onToggleHide && (
+          <span
+            role="button"
+            tabIndex={0}
+            onClick={() => {
+              onToggleHide(resolvedElementId, true);
+              setEditing(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onToggleHide(resolvedElementId, true);
+                setEditing(false);
+              }
+            }}
+            aria-label="حذف یا مخفی کردن المان"
+            title="حذف / مخفی کردن این المان"
+            className="inline-flex items-center justify-center p-1 rounded bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </span>
+        )}
       </span>
     );
   }
@@ -88,11 +145,34 @@ export const EditableText: React.FC<EditableTextProps> = ({
         setDraft(value);
         setEditing(true);
       }}
-      title="کلیک برای ویرایش متن (المنتور)"
+      title="کلیک برای ویرایش یا حذف (المنتور)"
       className={`${className} relative inline-block border border-dashed border-[#C99E67] bg-[#C99E67]/10 rounded px-1 cursor-pointer hover:bg-[#C99E67]/20 transition-colors`}
     >
       {value}
       <Pencil className="inline-block w-3 h-3 mr-1 text-[#C99E67]" aria-hidden="true" />
+      {onToggleHide && (
+        <span
+          role="button"
+          tabIndex={0}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onToggleHide(resolvedElementId, true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              onToggleHide(resolvedElementId, true);
+            }
+          }}
+          aria-label="حذف المان"
+          title="حذف / مخفی کردن المان"
+          className="inline-flex items-center justify-center w-4 h-4 mr-1 rounded-full bg-rose-600/85 hover:bg-rose-600 text-white align-middle cursor-pointer"
+        >
+          <Trash2 className="w-2.5 h-2.5" />
+        </span>
+      )}
     </Tag>
   );
 };
