@@ -471,6 +471,7 @@ export interface HeroSlideConfig {
   alt: string;
   hasOverlayCopy: boolean;
   showOverlay?: boolean;
+  mobileImageFit?: 'cover' | 'contain';
   titleKey?: string;
   subtitleKey?: string;
   ctaKey?: string;
@@ -509,6 +510,7 @@ export interface CustomElementorBlock {
   buttonCategory?: CategoryKey | 'all';
   buttonUrl?: string;
   placement: BlockPlacement;
+  targetPages?: PageId[];
   variant: BlockStyleVariant;
   layoutFormat?: 'split' | 'centered' | 'card' | 'minimal';
   bgColor: string;
@@ -528,6 +530,8 @@ export interface SiteAppearanceConfig {
   heroSlides?: HeroSlideConfig[];
   sectionStyles?: Record<string, SectionStyleOverride>;
   sectionLinks?: Record<string, SectionLinkOverride>;
+  hiddenElements?: Record<string, boolean>;
+  elementStyles?: Record<string, SectionStyleOverride>;
   showHeroSection: boolean;
   showCategoriesSection: boolean;
   showStorySection: boolean;
