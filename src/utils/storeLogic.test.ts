@@ -31,6 +31,7 @@ import {
   getTotalProductStock,
   getVariantStock,
   hasAdminPermission,
+  isElementHidden,
   isProductAvailable,
   makeVariantKey,
   parseAndValidateSiteBackup,
@@ -41,6 +42,7 @@ import {
   sanitizeStoredArray,
   sanitizeStoredRecord,
   searchProducts,
+  toggleHiddenElementMap,
   validateCheckoutForm,
 } from './storeLogic';
 
@@ -460,12 +462,30 @@ test('decrementProductsStock increments salesCount exactly once per ordered unit
   assert.equal(getVariantStock(updated[0], baseProd.colors[0].key, baseProd.sizes[0]), 3);
 });
 
-test('buildLivePreviewIframeUrl builds deterministic liveEdit URLs for store, customer auth, admin login, and admin panel', () => {
+test('buildLivePreviewIframeUrl builds deterministic liveEdit URLs for all storefront pages and portal views', () => {
   assert.equal(buildLivePreviewIframeUrl('home'), '/?liveEdit=1');
   assert.equal(buildLivePreviewIframeUrl('shop'), '/shop?liveEdit=1');
+  assert.equal(buildLivePreviewIframeUrl('product'), '/product/classic-sky-blazer?liveEdit=1');
+  assert.equal(buildLivePreviewIframeUrl('about'), '/about?liveEdit=1');
+  assert.equal(buildLivePreviewIframeUrl('contact'), '/contact?liveEdit=1');
+  assert.equal(buildLivePreviewIframeUrl('cart'), '/cart?liveEdit=1');
+  assert.equal(buildLivePreviewIframeUrl('wishlist'), '/wishlist?liveEdit=1');
+  assert.equal(buildLivePreviewIframeUrl('checkout'), '/checkout?liveEdit=1');
+  assert.equal(buildLivePreviewIframeUrl('customer-account'), '/account?liveEdit=1&previewView=account');
   assert.equal(buildLivePreviewIframeUrl('customer-auth'), '/account?liveEdit=1&previewView=login');
   assert.equal(buildLivePreviewIframeUrl('admin-login'), '/admin.html?liveEdit=1&previewView=login');
   assert.equal(buildLivePreviewIframeUrl('admin-panel'), '/admin.html?liveEdit=1&previewView=panel');
+});
+
+test('isElementHidden and toggleHiddenElementMap toggle and restore element visibility cleanly', () => {
+  const hiddenMap = toggleHiddenElementMap({}, 'el:shop.promoCard', true);
+  assert.equal(hiddenMap['el:shop.promoCard'], true);
+  assert.equal(isElementHidden({ hiddenElements: hiddenMap }, 'el:shop.promoCard'), true);
+  assert.equal(isElementHidden({ hiddenElements: hiddenMap }, 'el:other'), false);
+
+  const restored = toggleHiddenElementMap(hiddenMap, 'el:shop.promoCard', false);
+  assert.equal('el:shop.promoCard' in restored, false);
+  assert.equal(isElementHidden({ hiddenElements: restored }, 'el:shop.promoCard'), false);
 });
 
 test('resolveAdminLiveViewMode honors liveEdit previewView=login even when already authenticated', () => {
