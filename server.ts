@@ -55,12 +55,18 @@ import {
   parseAndValidateSiteBackup,
   toPersianDigits,
 } from './src/utils/storeLogic.ts';
+import {
+  isLocalUploadUrl,
+  MAX_ADMIN_UPLOAD_BYTES,
+  sanitizeUploadedExtension,
+} from './src/utils/mediaUpload.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(__dirname, 'data');
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const DB_FILE = path.join(DATA_DIR, 'sham-store-db.json');
 const SECRETS_FILE = path.join(DATA_DIR, 'sham-auth-secrets.json');
 
@@ -148,6 +154,9 @@ function nowFormattedPersian(): string {
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   }
 }
 
@@ -312,12 +321,25 @@ function loadOrCreateState(): { db: StoreDatabase; secrets: ServerSecrets } {
     return u;
   });
 
-  // Startup migration 2: upgrade Slide 2 & Slide 3 images to cleaned artwork without baked buttons
+  // Startup migration 2: remove default stock Slide 2 (rack) & Slide 3 (watch) while keeping custom uploaded slides
   if (Array.isArray(db.appearance.heroSlides)) {
-    db.appearance.heroSlides = db.appearance.heroSlides.map((slide) => ({
-      ...slide,
-      image: migrateLegacyImageUrl(slide.image) || slide.image,
-    }));
+    const cleanedSlides = db.appearance.heroSlides
+      .map((slide) => ({
+        ...slide,
+        image: migrateLegacyImageUrl(slide.image) || slide.image,
+      }))
+      .filter((slide) => {
+        const isRemovedSeedSlide =
+          (slide.id === 'slide-2' &&
+            typeof slide.image === 'string' &&
+            slide.image.includes('hero_collection_rack')) ||
+          (slide.id === 'slide-3' &&
+            typeof slide.image === 'string' &&
+            slide.image.includes('hero_accessories_watch'));
+        return !isRemovedSeedSlide;
+      });
+    db.appearance.heroSlides =
+      cleanedSlides.length > 0 ? cleanedSlides : initialDb.appearance.heroSlides;
   }
   if (Array.isArray(db.mediaLibrary)) {
     db.mediaLibrary = db.mediaLibrary.map((m) => ({
@@ -414,11 +436,19 @@ function buildCleanDbSnapshot(db: StoreDatabase, secrets: ServerSecrets): StoreD
   };
 }
 
-function persistAllSync(db: StoreDatabase, secrets: ServerSecrets) {
+function atomicWriteFileSync(targetFile: string, content: string) {
+  const tmpFile = `${targetFile}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpFile, content, 'utf8');
+  fs.renameSync(tmpFile, targetFile);
+}
+
+function persistAllSync(db: StoreDatabase, secrets: ServerSecrets, includeSecrets = true) {
   ensureDataDir();
   const cleanDb = buildCleanDbSnapshot(db, secrets);
-  fs.writeFileSync(DB_FILE, JSON.stringify(cleanDb), 'utf8');
-  fs.writeFileSync(SECRETS_FILE, JSON.stringify(secrets), 'utf8');
+  atomicWriteFileSync(DB_FILE, JSON.stringify(cleanDb));
+  if (includeSecrets) {
+    atomicWriteFileSync(SECRETS_FILE, JSON.stringify(secrets));
+  }
 }
 
 const state = loadOrCreateState();
@@ -520,11 +550,24 @@ function schedulePersist(opts?: {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  const delayMs = opts?.immediate ? 15 : 500;
+  // Commit immediately and atomically on disk whenever immediate is true or omitted
+  if (opts?.immediate !== false) {
+    const writeSecrets = secretsDirty || Boolean(opts?.includeSecrets);
+    dbDirty = false;
+    secretsDirty = false;
+    try {
+      persistAllSync(state.db, state.secrets, writeSecrets);
+    } catch (err) {
+      console.error('Failed to synchronously persist store state:', err);
+      dbDirty = true;
+      if (writeSecrets) secretsDirty = true;
+    }
+    return;
+  }
   persistTimer = setTimeout(() => {
     persistTimer = null;
     void flushPersistQueue();
-  }, delayMs);
+  }, 400);
 }
 
 function appendActivityLog(
@@ -1147,6 +1190,7 @@ async function startServer() {
     next();
   });
 
+  ensureDataDir();
   app.use('/src/assets', (_req, res, next) => {
     res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
     next();
@@ -1155,8 +1199,21 @@ async function startServer() {
     res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
     next();
   });
+  app.use(
+    '/uploads',
+    express.static(UPLOADS_DIR, {
+      maxAge: '7d',
+      index: false,
+      setHeaders(res) {
+        res.setHeader('Cache-Control', 'public, max-age=604800');
+      },
+    })
+  );
+  app.use('/uploads', (_req, res) => {
+    res.status(404).json({ error: 'فایل مورد نظر یافت نشد یا حذف شده است.' });
+  });
 
-  app.use(express.json({ limit: '6mb' }));
+  app.use(express.json({ limit: '25mb' }));
   app.use('/api', compressApiJsonMiddleware);
 
   app.get('/api/health', (_req, res) => {
@@ -3632,9 +3689,131 @@ async function startServer() {
     res.json(buildFilteredAdminState(req.authUser!));
   });
 
+  app.post(
+    '/api/admin/upload',
+    requireAdmin(),
+    express.raw({
+      type: ['image/*', 'video/*', 'application/octet-stream'],
+      limit: '25mb',
+    }),
+    (req: AuthedRequest, res: Response) => {
+      const user = req.authUser!;
+      if (
+        !hasAdminPermission(user, 'edit_elementor') &&
+        !hasAdminPermission(user, 'manage_products') &&
+        !hasAdminPermission(user, 'manage_categories') &&
+        !hasAdminPermission(user, 'manage_menus') &&
+        !hasAdminPermission(user, 'manage_security') &&
+        !hasAdminPermission(user, 'manage_pages')
+      ) {
+        res.status(403).json({ error: 'دسترسی برای آپلود فایل کافی نیست.' });
+        return;
+      }
+
+      const rawBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (rawBuf.length === 0) {
+        res.status(400).json({ error: 'فایل دریافت‌شده خالی است.' });
+        return;
+      }
+      if (rawBuf.length > MAX_ADMIN_UPLOAD_BYTES) {
+        res.status(413).json({ error: 'حجم فایل بیشتر از سقف مجاز (۲۰ مگابایت) است.' });
+        return;
+      }
+
+      let origName = 'upload.png';
+      try {
+        const rawHeader = req.headers['x-file-name'];
+        if (typeof rawHeader === 'string' && rawHeader.trim()) {
+          origName = decodeURIComponent(rawHeader.trim());
+        }
+      } catch {
+        origName = 'upload.png';
+      }
+
+      const contentType = String(req.headers['content-type'] || 'image/png');
+      const ext = sanitizeUploadedExtension(origName, contentType);
+      const uniqueName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+      ensureDataDir();
+      const targetPath = path.join(UPLOADS_DIR, uniqueName);
+      if (!targetPath.startsWith(UPLOADS_DIR)) {
+        res.status(400).json({ error: 'نام فایل نامعتبر است.' });
+        return;
+      }
+
+      try {
+        fs.writeFileSync(targetPath, rawBuf);
+      } catch {
+        res.status(500).json({ error: 'خطا در ذخیره‌سازی فایل روی دیسک سرور.' });
+        return;
+      }
+
+      const publicUrl = `/uploads/${uniqueName}`;
+      const isVideo =
+        contentType.toLowerCase().startsWith('video/') ||
+        ['.mp4', '.webm', '.mov'].includes(ext);
+      const asset = {
+        id: `med-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        name: origName.slice(0, 120),
+        url: publicUrl,
+        type: (isVideo ? 'video' : 'image') as 'video' | 'image',
+        uploadedAt: nowFormattedPersian(),
+      };
+
+      if (String(req.headers['x-add-to-library'] || '') === '1') {
+        state.db.mediaLibrary = [asset, ...(state.db.mediaLibrary || [])];
+        appendActivityLog(user.fullName, `آپلود فایل «${asset.name}» در کتابخانه رسانه`, 'system', 'info');
+        schedulePersist({ immediate: true, invalidatePublic: true });
+      } else {
+        appendActivityLog(user.fullName, `آپلود فایل «${asset.name}»`, 'builder', 'info');
+        schedulePersist({ immediate: true, invalidatePublic: false });
+      }
+
+      res.status(201).json({ ok: true, url: publicUrl, asset });
+    }
+  );
+
+  app.delete('/api/admin/upload', requireAdmin(), (req: AuthedRequest, res: Response) => {
+    const user = req.authUser!;
+    const rawUrl = String(req.body?.url || req.query?.url || '').trim();
+    if (!isLocalUploadUrl(rawUrl)) {
+      res.status(400).json({ error: 'نشانی فایل قابل حذف نیست.' });
+      return;
+    }
+
+    const fileName = path.basename(rawUrl);
+    const fullPath = path.join(UPLOADS_DIR, fileName);
+    if (!fullPath.startsWith(UPLOADS_DIR)) {
+      res.status(400).json({ error: 'مسیر فایل نامعتبر است.' });
+      return;
+    }
+
+    try {
+      if (fs.existsSync(fullPath)) {
+        fs.unlinkSync(fullPath);
+      }
+    } catch {
+      res.status(500).json({ error: 'خطا در حذف فایل از دیسک سرور.' });
+      return;
+    }
+
+    if (req.body?.removeFromLibrary !== false && Array.isArray(state.db.mediaLibrary)) {
+      const before = state.db.mediaLibrary.length;
+      state.db.mediaLibrary = state.db.mediaLibrary.filter((m) => m.url !== rawUrl);
+      if (state.db.mediaLibrary.length !== before) {
+        appendActivityLog(user.fullName, `حذف فایل آپلودشده (${fileName})`, 'system', 'info');
+        schedulePersist({ immediate: true, invalidatePublic: true });
+      }
+    }
+
+    res.json({ ok: true, deletedUrl: rawUrl });
+  });
+
   app.put('/api/admin/state', requireAdmin(), (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const patch = (req.body || {}) as Partial<StoreDatabase> & {
+      contentPatch?: Record<string, string>;
+      appearancePatch?: Partial<StoreDatabase['appearance']>;
+      resetContent?: boolean;
       newPasswords?: Record<string, string>;
       activitySummary?: string;
       activityCategory?: SecurityLogEntry['category'];
@@ -3684,18 +3863,33 @@ async function startServer() {
       state.db.seoSettings = patch.seoSettings;
     }
     if (
-      patch.appearance &&
+      (patch.appearance || patch.appearancePatch) &&
       (hasAdminPermission(user, 'edit_elementor') || hasAdminPermission(user, 'manage_menus'))
     ) {
-      state.db.appearance = patch.appearance;
+      if (patch.appearance) {
+        state.db.appearance = patch.appearance;
+      }
+      if (patch.appearancePatch) {
+        state.db.appearance = {
+          ...state.db.appearance,
+          ...patch.appearancePatch,
+        };
+      }
     }
     if (
-      patch.content &&
+      (patch.content || patch.contentPatch || patch.resetContent) &&
       (hasAdminPermission(user, 'edit_elementor') ||
         hasAdminPermission(user, 'manage_pages') ||
         hasAdminPermission(user, 'manage_menus'))
     ) {
-      state.db.content = patch.content;
+      if (patch.resetContent) {
+        state.db.content = { ...DEFAULT_SITE_CONTENT, ...(patch.content || {}) };
+      } else if (patch.content) {
+        state.db.content = { ...state.db.content, ...patch.content };
+      }
+      if (patch.contentPatch && typeof patch.contentPatch === 'object') {
+        state.db.content = { ...state.db.content, ...patch.contentPatch };
+      }
     }
     if (patch.cmsPages && hasAdminPermission(user, 'manage_pages')) {
       state.db.cmsPages = patch.cmsPages;
@@ -4499,6 +4693,7 @@ async function startServer() {
       const isHtmlPage = reqPath === '/' || reqPath === '/index.html' || reqPath === '/admin.html';
       const isInternalOrAsset =
         reqPath.startsWith('/api/') ||
+        reqPath.startsWith('/uploads/') ||
         reqPath.startsWith('/@') ||
         reqPath.startsWith('/src/') ||
         reqPath.startsWith('/node_modules/') ||
