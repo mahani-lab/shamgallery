@@ -53,6 +53,7 @@ import {
   getVariantStock,
   resolveCustomerLiveViewMode,
   sanitizeStoredArray,
+  toggleHiddenElementMap,
   toPersianDigits,
 } from './utils/storeLogic';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -1535,6 +1536,26 @@ function StoreApp() {
       // ignore
     }
   }, []);
+  const handleLiveToggleHideElement = useCallback(
+    (elementId: string, hide: boolean) => {
+      setAppearance((prev) => ({
+        ...prev,
+        hiddenElements: toggleHiddenElementMap(prev.hiddenElements, elementId, hide),
+      }));
+      try {
+        if (window.parent !== window) {
+          window.parent.postMessage(
+            { type: 'SHAM_LIVE_TOGGLE_HIDE', elementId, hide },
+            window.location.origin
+          );
+        }
+      } catch {
+        // ignore
+      }
+      showToast(hide ? 'المان انتخاب‌شده مخفی شد و فوراً ذخیره گردید.' : 'المان دوباره نمایش داده شد.');
+    },
+    [showToast]
+  );
   const handleOpenSearch = useCallback(() => setSearchOpen(true), []);
   const handleCloseSearch = useCallback(() => setSearchOpen(false), []);
   const handleOpenMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
@@ -1582,6 +1603,7 @@ function StoreApp() {
         products={products}
         editMode={isLiveEditActive}
         onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+        onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
         onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
         onNavigate={handleNavigate}
         onOpenSearch={handleOpenSearch}
@@ -1591,7 +1613,7 @@ function StoreApp() {
       {isLiveEditActive && (
         <div className="fixed bottom-4 left-4 z-50 px-3.5 py-2 rounded-full bg-[#0A1830]/95 text-[#F5DFB5] border border-[#C99E67] shadow-2xl text-[11px] font-bold flex items-center gap-2 pointer-events-none">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span>حالت ویرایش زنده فعال است — روی هر متن یا بخش کلیک کنید</span>
+          <span>حالت ویرایش زنده فعال است — روی هر متن یا المان برای ویرایش یا حذف کلیک کنید</span>
         </div>
       )}
 
@@ -1615,6 +1637,7 @@ function StoreApp() {
             scheduledBanners={scheduledBanners}
             editMode={isLiveEditActive}
             onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+            onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
             onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
             onNavigate={handleNavigate}
             onSubscribeNewsletter={handleSubscribeNewsletter}
@@ -1637,8 +1660,11 @@ function StoreApp() {
               initialCategory={selectedCategory}
               wishlistIds={wishlistIds}
               content={effectiveContent}
+              appearance={appearance}
               editMode={isLiveEditActive}
               onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+              onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
+              onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
               onNavigate={handleNavigate}
               onToggleWishlist={handleToggleWishlist}
               onAddToCart={(prod) => handleAddToCart(prod)}
@@ -1651,8 +1677,11 @@ function StoreApp() {
               allProducts={products}
               wishlistIds={wishlistIds}
               content={effectiveContent}
+              appearance={appearance}
               editMode={isLiveEditActive}
               onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+              onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
+              onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
               onNavigate={handleNavigate}
               onBack={() => handleGoBack('shop')}
               onToggleWishlist={handleToggleWishlist}
@@ -1673,8 +1702,11 @@ function StoreApp() {
               userEmail={currentUser?.email}
               priorOrdersCount={orders.length}
               content={effectiveContent}
+              appearance={appearance}
               editMode={isLiveEditActive}
               onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+              onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
+              onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
               onNavigate={handleNavigate}
               onProceedToCheckout={handleProceedToCheckout}
               onUpdateQty={handleUpdateQty}
@@ -1698,8 +1730,11 @@ function StoreApp() {
               savedAddresses={addresses}
               paymentGateways={paymentGateways}
               content={effectiveContent}
+              appearance={appearance}
               editMode={isLiveEditActive}
               onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+              onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
+              onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
               onNavigate={handleNavigate}
               onBack={() => handleGoBack('cart')}
               onUpdateQty={handleUpdateQty}
@@ -1740,6 +1775,7 @@ function StoreApp() {
                 appearance={appearance}
                 editMode={isLiveEditActive}
                 onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+                onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
                 onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
                 onNavigate={handleNavigate}
                 onAuthenticate={handleAuthenticate}
@@ -1853,7 +1889,10 @@ function StoreApp() {
               wishlistIds={wishlistIds}
               editMode={isLiveEditActive}
               content={effectiveContent}
+              appearance={appearance}
               onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+              onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
+              onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
               onNavigate={handleNavigate}
               onToggleWishlist={handleToggleWishlist}
               onAddToCart={(prod) => handleAddToCart(prod)}
@@ -1863,8 +1902,11 @@ function StoreApp() {
           {currentPage === 'about' && (
             <AboutPage
               content={effectiveContent}
+              appearance={appearance}
               editMode={isLiveEditActive}
               onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+              onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
+              onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
               onNavigate={handleNavigate}
             />
           )}
@@ -1872,8 +1914,11 @@ function StoreApp() {
           {currentPage === 'contact' && (
             <ContactPage
               content={effectiveContent}
+              appearance={appearance}
               editMode={isLiveEditActive}
               onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+              onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
+              onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
               onSubmitContact={handleSubmitContact}
             />
           )}
@@ -1890,6 +1935,7 @@ function StoreApp() {
       </main>
 
       <Footer
+        currentPage={currentPage}
         content={effectiveContent}
         appearance={appearance}
         menus={menus}
@@ -1898,6 +1944,7 @@ function StoreApp() {
         products={products}
         editMode={isLiveEditActive}
         onSaveContent={isLiveEditActive ? handleLiveSaveContent : noopSaveContent}
+        onToggleHideElement={isLiveEditActive ? handleLiveToggleHideElement : undefined}
         onSelectSection={isLiveEditActive ? handleLiveSelectSection : undefined}
         onNavigate={handleNavigate}
       />
