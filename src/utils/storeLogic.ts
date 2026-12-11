@@ -15,6 +15,7 @@ import type {
   ProductColorOption,
   ShippingMethod,
   ShopFilterState,
+  SiteAppearanceConfig,
   SiteBackupPayload,
 } from '../types/store.ts';
 
@@ -1157,6 +1158,13 @@ export function parseAndValidateSiteBackup(rawText: string): BackupParseResult {
 export type LivePreviewRouteTarget =
   | 'home'
   | 'shop'
+  | 'product'
+  | 'about'
+  | 'contact'
+  | 'cart'
+  | 'wishlist'
+  | 'checkout'
+  | 'customer-account'
   | 'customer-auth'
   | 'admin-login'
   | 'admin-panel';
@@ -1165,6 +1173,20 @@ export function buildLivePreviewIframeUrl(target: LivePreviewRouteTarget): strin
   switch (target) {
     case 'shop':
       return '/shop?liveEdit=1';
+    case 'product':
+      return '/product/classic-sky-blazer?liveEdit=1';
+    case 'about':
+      return '/about?liveEdit=1';
+    case 'contact':
+      return '/contact?liveEdit=1';
+    case 'cart':
+      return '/cart?liveEdit=1';
+    case 'wishlist':
+      return '/wishlist?liveEdit=1';
+    case 'checkout':
+      return '/checkout?liveEdit=1';
+    case 'customer-account':
+      return '/account?liveEdit=1&previewView=account';
     case 'customer-auth':
       return '/account?liveEdit=1&previewView=login';
     case 'admin-login':
@@ -1175,6 +1197,29 @@ export function buildLivePreviewIframeUrl(target: LivePreviewRouteTarget): strin
     default:
       return '/?liveEdit=1';
   }
+}
+
+export function isElementHidden(
+  appearance: Pick<SiteAppearanceConfig, 'hiddenElements'> | undefined | null,
+  elementId: string
+): boolean {
+  if (!appearance?.hiddenElements || !elementId) return false;
+  return Boolean(appearance.hiddenElements[elementId]);
+}
+
+export function toggleHiddenElementMap(
+  currentMap: Record<string, boolean> | undefined,
+  elementId: string,
+  hide?: boolean
+): Record<string, boolean> {
+  const next = { ...(currentMap || {}) };
+  const targetHide = typeof hide === 'boolean' ? hide : !Boolean(next[elementId]);
+  if (targetHide) {
+    next[elementId] = true;
+  } else {
+    delete next[elementId];
+  }
+  return next;
 }
 
 export function resolveAdminLiveViewMode(
