@@ -65,6 +65,7 @@ export default defineConfig(() => {
       allowedHosts: true as const,
       proxy: {
         '/api': 'http://127.0.0.1:3000',
+        '/uploads': 'http://127.0.0.1:3000',
         '/robots.txt': 'http://127.0.0.1:3000',
         '/sitemap.xml': 'http://127.0.0.1:3000',
       },
