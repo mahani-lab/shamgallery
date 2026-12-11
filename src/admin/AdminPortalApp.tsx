@@ -171,6 +171,13 @@ export const AdminPortalApp: React.FC = () => {
   const [tehranNow, setTehranNow] = useState(() => getTehranNowDisplay());
   const bannerTimerRef = useRef<number | null>(null);
   const lastSyncVersionRef = useRef<number>(0);
+  const dbRef = useRef<StoreDatabase | null>(null);
+  const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingWritesRef = useRef<number>(0);
+
+  useEffect(() => {
+    dbRef.current = db;
+  }, [db]);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -412,10 +419,12 @@ export const AdminPortalApp: React.FC = () => {
         return;
       }
       if (res.ok) {
+        if (pendingWritesRef.current > 0) return;
         const data = (await res.json()) as StoreDatabase;
         if (typeof data.syncVersion === 'number') {
           lastSyncVersionRef.current = Math.max(lastSyncVersionRef.current, data.syncVersion);
         }
+        dbRef.current = data;
         setDb(data);
       } else if (!silent) {
         setLoadError('دریافت اطلاعات پنل مدیریت از سرور ناموفق بود.');
@@ -496,6 +505,7 @@ export const AdminPortalApp: React.FC = () => {
     try {
       es = new EventSource('/api/store/stream');
       es.addEventListener('store_updated', (ev: Event) => {
+        if (pendingWritesRef.current > 0) return;
         try {
           const parsed = JSON.parse((ev as MessageEvent).data || '{}') as { version?: number };
           if (parsed.version && parsed.version <= lastSyncVersionRef.current) return;
@@ -513,6 +523,7 @@ export const AdminPortalApp: React.FC = () => {
       if (typeof BroadcastChannel !== 'undefined') {
         bc = new BroadcastChannel('sham_store_sync');
         bc.onmessage = () => {
+          if (pendingWritesRef.current > 0) return;
           void fetchAdminState(authToken, true);
         };
       }
@@ -521,7 +532,7 @@ export const AdminPortalApp: React.FC = () => {
     }
 
     const onVisibleOrFocus = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && pendingWritesRef.current === 0) {
         void fetchAdminState(authToken, true);
       }
     };
@@ -557,45 +568,100 @@ export const AdminPortalApp: React.FC = () => {
     setDb(null);
   };
 
-  const persistAdminPatch = async (
-    patch: Partial<StoreDatabase> & {
-      newPasswords?: Record<string, string>;
-      activitySummary?: string;
-      activityCategory?: 'auth' | 'product' | 'order' | 'finance' | 'builder' | 'security' | 'system';
-    }
-  ) => {
-    if (!authToken || !db) return;
-    const prevSnapshot = db;
-    // Optimistic local state update
-    setDb((prev) => (prev ? { ...prev, ...patch } : prev));
-    try {
-      const res = await fetch('/api/admin/state', {
-        method: 'PUT',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify(patch),
-      });
-      if (res.ok) {
-        const synced = (await res.json()) as StoreDatabase;
-        if (typeof synced.syncVersion === 'number') {
-          lastSyncVersionRef.current = Math.max(lastSyncVersionRef.current, synced.syncVersion);
-        }
-        setDb(synced);
-        broadcastStoreSync();
-        showStatusBanner(patch.activitySummary || 'تغییرات با موفقیت ذخیره شد.', 'success');
-      } else {
-        setDb(prevSnapshot);
-        const errJson = await res.json().catch(() => ({}));
-        showStatusBanner(errJson.error || 'خطا در ثبت تغییرات روی سرور.', 'error', 4500);
-      }
-    } catch {
-      setDb(prevSnapshot);
-      showStatusBanner('خطا در همگام‌سازی با سرور.', 'error', 4500);
-    }
+  type AdminPatchInput = Partial<StoreDatabase> & {
+    newPasswords?: Record<string, string>;
+    contentPatch?: Record<string, string>;
+    resetContent?: boolean;
+    appearancePatch?: Partial<SiteAppearanceConfig>;
+    activitySummary?: string;
+    activityCategory?: 'auth' | 'product' | 'order' | 'finance' | 'builder' | 'security' | 'system';
   };
+
+  const persistAdminPatch = useCallback(
+    (patchOrFn: AdminPatchInput | ((latest: StoreDatabase) => AdminPatchInput)): Promise<void> => {
+      if (!authToken || !dbRef.current) return Promise.resolve();
+
+      const applyOptimistic = (base: StoreDatabase, patch: AdminPatchInput): StoreDatabase => {
+        const next: StoreDatabase = { ...base };
+        for (const [k, v] of Object.entries(patch)) {
+          if (
+            k === 'newPasswords' ||
+            k === 'contentPatch' ||
+            k === 'resetContent' ||
+            k === 'appearancePatch' ||
+            k === 'activitySummary' ||
+            k === 'activityCategory' ||
+            v === undefined
+          ) {
+            continue;
+          }
+          (next as unknown as Record<string, unknown>)[k] = v;
+        }
+        if (patch.resetContent) {
+          next.content = { ...DEFAULT_SITE_CONTENT };
+        } else if (patch.contentPatch) {
+          next.content = { ...next.content, ...patch.contentPatch };
+        }
+        if (patch.appearancePatch) {
+          next.appearance = { ...next.appearance, ...patch.appearancePatch };
+        }
+        return next;
+      };
+
+      const task = persistQueueRef.current.then(async () => {
+        const currentLatest = dbRef.current;
+        if (!currentLatest || !authToken) return;
+        const patch = typeof patchOrFn === 'function' ? patchOrFn(currentLatest) : patchOrFn;
+        const prevSnapshot = currentLatest;
+        const optimisticNext = applyOptimistic(currentLatest, patch);
+        dbRef.current = optimisticNext;
+        setDb(optimisticNext);
+
+        pendingWritesRef.current += 1;
+        try {
+          const res = await fetch('/api/admin/state', {
+            method: 'PUT',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify(patch),
+          });
+          if (res.ok) {
+            const synced = (await res.json()) as StoreDatabase;
+            if (typeof synced.syncVersion === 'number') {
+              lastSyncVersionRef.current = Math.max(
+                lastSyncVersionRef.current,
+                synced.syncVersion
+              );
+            }
+            if (pendingWritesRef.current === 1) {
+              dbRef.current = synced;
+              setDb(synced);
+            }
+            broadcastStoreSync();
+            showStatusBanner(patch.activitySummary || 'تغییرات با موفقیت ذخیره شد.', 'success');
+          } else {
+            dbRef.current = prevSnapshot;
+            setDb(prevSnapshot);
+            const errJson = await res.json().catch(() => ({}));
+            showStatusBanner(errJson.error || 'خطا در ثبت تغییرات روی سرور.', 'error', 4500);
+          }
+        } catch {
+          dbRef.current = prevSnapshot;
+          setDb(prevSnapshot);
+          showStatusBanner('خطا در همگام‌سازی با سرور.', 'error', 4500);
+        } finally {
+          pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+        }
+      });
+
+      persistQueueRef.current = task.catch(() => {});
+      return task;
+    },
+    [authToken, broadcastStoreSync, showStatusBanner]
+  );
 
   const handleResetStatsScopes = async (
     scopes: ResetStatsScope[],
@@ -1162,9 +1228,11 @@ export const AdminPortalApp: React.FC = () => {
 
           {currentTabId === 'products' && (
             <ProductManagerTab
+              authToken={authToken}
               products={db.products}
               categories={db.categories}
               actorName={currentUser.fullName}
+              onNotify={(msg, type) => showStatusBanner(msg, type)}
               onAddProduct={(p) => {
                 const slug = `product-${Date.now()}`;
                 const created = {
@@ -1269,7 +1337,9 @@ export const AdminPortalApp: React.FC = () => {
 
           {currentTabId === 'categories' && (
             <CategoryManagerTab
+              authToken={authToken}
               categories={db.categories}
+              onNotify={(msg, type) => showStatusBanner(msg, type)}
               onSaveCategories={(categories, summary) =>
                 persistAdminPatch({
                   categories,
@@ -1360,11 +1430,15 @@ export const AdminPortalApp: React.FC = () => {
               </div>
             ) : (
               <VisualPageBuilderTab
+                authToken={authToken}
                 appearance={db.appearance}
                 content={db.content}
                 products={db.products}
                 actorName={currentUser.fullName}
                 previewAdminSession={{ token: authToken, user: currentUser, db }}
+                onNotify={(msg, type) =>
+                  showStatusBanner(msg, type === 'error' ? 'error' : 'success')
+                }
                 onSaveBuilderState={(appearance, summary) =>
                   persistAdminPatch({
                     appearance,
@@ -1374,13 +1448,14 @@ export const AdminPortalApp: React.FC = () => {
                 }
                 onSaveContentKey={(key, val) =>
                   persistAdminPatch({
-                    content: { ...db.content, [key]: val },
+                    contentPatch: { [key]: val },
                     activitySummary: 'ذخیره متن اختصاصی صفحه',
                     activityCategory: 'builder',
                   })
                 }
                 onResetContent={() =>
                   persistAdminPatch({
+                    resetContent: true,
                     content: DEFAULT_SITE_CONTENT,
                     activitySummary: 'بازگردانی متون سایت به حالت پیش‌فرض',
                     activityCategory: 'builder',
@@ -1415,6 +1490,7 @@ export const AdminPortalApp: React.FC = () => {
 
           {currentTabId === 'menus' && (
             <HeaderFooterMenusTab
+              authToken={authToken}
               menus={db.menus}
               content={db.content}
               appearance={db.appearance}
@@ -1429,7 +1505,7 @@ export const AdminPortalApp: React.FC = () => {
               }
               onSaveContentBatch={(updates, summary) =>
                 persistAdminPatch({
-                  content: { ...db.content, ...updates },
+                  contentPatch: updates,
                   activitySummary: summary,
                   activityCategory: 'builder',
                 })
