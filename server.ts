@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import helmet from 'helmet';
 import { DEFAULT_SITE_CONTENT } from './src/data/siteContent.ts';
 import { createInitialStoreDatabase } from './src/data/storeSeeds.ts';
 import type {
