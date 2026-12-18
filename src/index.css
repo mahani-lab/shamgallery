@@ -1,0 +1,378 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Vazirmatn", system-ui, -apple-system, sans-serif;
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --color-midnight: #0A1830;
+  --color-midnight-soft: #13284A;
+  --color-ivory: #FAF5EC;
+  --color-silk: #F4ECE0;
+  --color-gold: #C99E67;
+  --color-gold-light: #E2C391;
+  --color-gold-deep: #A87D47;
+  --color-ink: #142542;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    overflow-x: hidden;
+  }
+
+  body {
+    background-color: #FAF5EC;
+    color: #142542;
+    overflow-x: hidden;
+  }
+}
+
+.font-editorial {
+  font-family: "Cormorant Garamond", Georgia, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.gold-gradient-btn {
+  background: linear-gradient(135deg, #D9B785 0%, #C2965B 55%, #B5874B 100%);
+  color: #FFFFFF;
+  box-shadow: 0 8px 20px -6px rgba(181, 135, 75, 0.45);
+}
+
+.gold-gradient-btn:hover {
+  background: linear-gradient(135deg, #E2C391 0%, #CCA167 55%, #BD8F52 100%);
+  box-shadow: 0 10px 24px -6px rgba(181, 135, 75, 0.58);
+}
+
+.silk-card {
+  background: rgba(255, 252, 247, 0.9);
+  border: 1px solid rgba(201, 158, 103, 0.22);
+  box-shadow: 0 10px 30px -12px rgba(15, 31, 61, 0.08);
+}
+
+.celestial-surface {
+  background: radial-gradient(circle at 30% 20%, #1B3662 0%, #0D1E3D 55%, #071226 100%);
+}
+
+/* Custom Range Slider for Shop Price Filter */
+input[type="range"].sham-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #D9B785 0%, #C2965B 100%);
+  outline: none;
+}
+
+input[type="range"].sham-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #D4AC75;
+  border: 2.5px solid #FAF5EC;
+  box-shadow: 0 2px 6px rgba(10, 24, 48, 0.25);
+  cursor: pointer;
+}
+
+input[type="range"].sham-range::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #D4AC75;
+  border: 2.5px solid #FAF5EC;
+  box-shadow: 0 2px 6px rgba(10, 24, 48, 0.25);
+  cursor: pointer;
+}
+
+/* Subtle luxury scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F4ECE0;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #C99E67;
+  border-radius: 4px;
+}
+
+.scrollbar-hidden {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-hidden::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.sham-moon-perspective {
+  perspective: 420px;
+}
+
+.sham-moon-3d-spin {
+  transform-style: preserve-3d;
+  animation: shamMoonOrbit3D 2.6s linear infinite;
+}
+
+.sham-moon-orbit-ring {
+  transform-style: preserve-3d;
+  animation: shamRingOrbit3D 3.8s ease-in-out infinite;
+}
+
+@keyframes shamMoonOrbit3D {
+  0% {
+    transform: rotateY(0deg) rotateX(8deg) rotateZ(-6deg);
+  }
+  50% {
+    transform: rotateY(180deg) rotateX(-8deg) rotateZ(6deg);
+  }
+  100% {
+    transform: rotateY(360deg) rotateX(8deg) rotateZ(-6deg);
+  }
+}
+
+@keyframes shamRingOrbit3D {
+  0%,
+  100% {
+    transform: rotateZ(-14deg) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: rotateZ(14deg) scale(1.06);
+    opacity: 1;
+  }
+}
+
+.sham-hero-cta-btn {
+  border: 1.5px solid rgba(226, 195, 145, 0.78);
+  transition:
+    transform 0.25s ease,
+    background-color 0.25s ease,
+    border-color 0.25s ease,
+    box-shadow 0.25s ease,
+    color 0.25s ease;
+}
+
+.sham-hero-cta-btn:hover,
+.sham-hero-cta-btn:focus-visible {
+  border-color: #FFF0CB;
+  box-shadow:
+    0 0 0 2px rgba(247, 217, 152, 0.52),
+    0 0 24px rgba(226, 195, 145, 0.78),
+    0 8px 22px -6px rgba(201, 158, 103, 0.65);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@supports (content-visibility: auto) {
+  .cv-auto {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 480px;
+  }
+}
+
+/* Auto-fit & Per-Device Responsive Image Sizing Engine */
+.sham-responsive-media {
+  transition: width 0.2s ease, height 0.2s ease, max-height 0.2s ease, border-radius 0.2s ease, transform 0.25s ease;
+  max-width: 100%;
+  width: min(100%, var(--sm-w-m, 100%));
+  height: var(--sm-h-m, 100%);
+  max-height: var(--sm-mh-m, none);
+  object-fit: var(--sm-fit-m, cover);
+  object-position: var(--sm-pos-m, center);
+  border-radius: var(--sm-r-m, inherit);
+  transform: scale(var(--sm-scale-m, 1));
+  margin-inline: auto;
+}
+
+.sham-responsive-media[data-manual-sized='true'] {
+  flex-shrink: 0;
+}
+
+@media (min-width: 640px) and (max-width: 1023px) {
+  .sham-responsive-media {
+    width: min(100%, var(--sm-w-t, var(--sm-w-m, 100%)));
+    height: var(--sm-h-t, var(--sm-h-m, 100%));
+    max-height: var(--sm-mh-t, var(--sm-mh-m, none));
+    object-fit: var(--sm-fit-t, var(--sm-fit-m, cover));
+    object-position: var(--sm-pos-t, var(--sm-pos-m, center));
+    border-radius: var(--sm-r-t, var(--sm-r-m, inherit));
+    transform: scale(var(--sm-scale-t, var(--sm-scale-m, 1)));
+  }
+}
+
+@media (min-width: 1024px) {
+  .sham-responsive-media {
+    width: min(100%, var(--sm-w-d, 100%));
+    height: var(--sm-h-d, 100%);
+    max-height: var(--sm-mh-d, none);
+    object-fit: var(--sm-fit-d, cover);
+    object-position: var(--sm-pos-d, center);
+    border-radius: var(--sm-r-d, inherit);
+    transform: scale(var(--sm-scale-d, 1));
+  }
+}
+
+html[data-vp='mobile'] .sham-responsive-media {
+  width: min(100%, var(--sm-w-m, 100%)) !important;
+  height: var(--sm-h-m, 100%) !important;
+  max-height: var(--sm-mh-m, none) !important;
+  object-fit: var(--sm-fit-m, cover) !important;
+  object-position: var(--sm-pos-m, center) !important;
+  border-radius: var(--sm-r-m, inherit) !important;
+  transform: scale(var(--sm-scale-m, 1)) !important;
+}
+
+html[data-vp='tablet'] .sham-responsive-media {
+  width: min(100%, var(--sm-w-t, 100%)) !important;
+  height: var(--sm-h-t, 100%) !important;
+  max-height: var(--sm-mh-t, none) !important;
+  object-fit: var(--sm-fit-t, cover) !important;
+  object-position: var(--sm-pos-t, center) !important;
+  border-radius: var(--sm-r-t, inherit) !important;
+  transform: scale(var(--sm-scale-t, 1)) !important;
+}
+
+html[data-vp='desktop'] .sham-responsive-media {
+  width: min(100%, var(--sm-w-d, 100%)) !important;
+  height: var(--sm-h-d, 100%) !important;
+  max-height: var(--sm-mh-d, none) !important;
+  object-fit: var(--sm-fit-d, cover) !important;
+  object-position: var(--sm-pos-d, center) !important;
+  border-radius: var(--sm-r-d, inherit) !important;
+  transform: scale(var(--sm-scale-d, 1)) !important;
+}
+
+/* Cinematic Startup Ad & Dynamic Banner Animations */
+@keyframes shamCinematicFadeZoom {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.93);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes shamCurtainUnveil {
+  0% {
+    opacity: 0;
+    clip-path: inset(0 50% 0 50% round 24px);
+    transform: scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    clip-path: inset(0 0% 0 0% round 24px);
+    transform: scale(1);
+  }
+}
+
+@keyframes shamKineticSlide {
+  0% {
+    opacity: 0;
+    transform: translate3d(-28px, 14px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes shamFloatParallax {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes shamGoldShimmerSweep {
+  0% {
+    transform: translateX(-130%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(230%) skewX(-18deg);
+  }
+}
+
+@keyframes shamMarqueeFlow {
+  0% {
+    transform: translateX(0%);
+  }
+  50% {
+    transform: translateX(-6%);
+  }
+  100% {
+    transform: translateX(0%);
+  }
+}
+
+.sham-anim-cinematic-fade {
+  animation: shamCinematicFadeZoom 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sham-anim-curtain-unveil {
+  animation: shamCurtainUnveil 0.72s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.sham-anim-kinetic-slide {
+  animation: shamKineticSlide 0.58s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sham-anim-float-parallax {
+  animation:
+    shamCinematicFadeZoom 0.55s cubic-bezier(0.22, 1, 0.36, 1) both,
+    shamFloatParallax 4.8s ease-in-out 0.6s infinite;
+}
+
+.sham-shimmer-sweep {
+  position: relative;
+  overflow: hidden;
+}
+
+.sham-shimmer-sweep::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(245, 223, 181, 0.24), transparent);
+  pointer-events: none;
+  animation: shamGoldShimmerSweep 3.8s ease-in-out infinite;
+}
+
+.sham-banner-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  animation: shamMarqueeFlow 9s ease-in-out infinite;
+}
+
+.sham-banner-marquee-track:hover {
+  animation-play-state: paused;
+}
+
+.sham-live-selected {
+  outline: 2px solid #C99E67 !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 4px rgba(201, 158, 103, 0.24) !important;
+}
+
